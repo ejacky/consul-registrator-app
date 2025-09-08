@@ -51,10 +51,9 @@ services:
     environment:
       - SERVICE_NAME=webapp
       - SERVICE_TAGS=client,web,cron-slave  # 添加 cron-slave 标签
-      - SERVICE_PORT=8080
+      - SERVICE_PORT=8081
       - SERVICE_ADDRESS=192.168.1.101  # 明确指定主机IP
       - CONSUL_ADDR=consul-client:8500  # Consul 地址
-      - APP_PORT=8080
     networks:
       - consul-network
     depends_on:
@@ -68,10 +67,9 @@ services:
     environment:
       - SERVICE_NAME=webapp
       - SERVICE_TAGS=client,web,cron-slave  # 添加 cron-slave 标签
-      - SERVICE_PORT=8080
+      - SERVICE_PORT=8082
       - SERVICE_ADDRESS=192.168.1.101  # 明确指定主机IP
       - CONSUL_ADDR=consul-client:8500  # Consul 地址
-      - APP_PORT=8080
     networks:
       - consul-network
     depends_on:
@@ -86,10 +84,9 @@ services:
     environment:
       - SERVICE_NAME=client-only-service
       - SERVICE_TAGS=client,exclusive,cron-master  # 添加 cron-master 标签
-      - SERVICE_PORT=8080
+      - SERVICE_PORT=8083
       - SERVICE_ADDRESS=192.168.1.101  # 明确指定主机IP
       - CONSUL_ADDR=consul-client:8500  # Consul 地址
-      - APP_PORT=8080
     networks:
       - consul-network
     depends_on:

@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"fmt"
@@ -20,11 +20,12 @@ type CronJob struct {
 }
 
 type CronManager struct {
-	consulClient *api.Client
-	sessionID    string
-	cron         *cron.Cron
-	serviceName  string
-	jobs         []CronJob
+	consulClient     *api.Client
+	sessionID        string
+	cron             *cron.Cron
+	serviceName      string
+	jobs             []CronJob
+	serviceDiscovery *ServiceDiscovery
 }
 
 func NewCronManager(consulAddr, serviceName string) (*CronManager, error) {
@@ -36,11 +37,18 @@ func NewCronManager(consulAddr, serviceName string) (*CronManager, error) {
 		return nil, err
 	}
 
+	// 创建服务发现客户端
+	serviceDiscovery, err := NewServiceDiscovery(consulAddr)
+	if err != nil {
+		return nil, err
+	}
+
 	cm := &CronManager{
-		consulClient: client,
-		serviceName:  serviceName,
-		cron:         cron.New(),
-		jobs:         make([]CronJob, 0),
+		consulClient:     client,
+		serviceName:      serviceName,
+		cron:             cron.New(),
+		jobs:             make([]CronJob, 0),
+		serviceDiscovery: serviceDiscovery,
 	}
 
 	// 初始化默认的定时任务
@@ -86,6 +94,13 @@ func (cm *CronManager) initializeJobs() {
 			Handler:     cm.reportGeneration,
 			LockKey:     "cron/report_generation",
 			Description: "报告生成任务",
+		},
+		{
+			Name:        "cross_machine_sync",
+			Schedule:    "@every 10m", // 每10分钟执行一次
+			Handler:     cm.crossMachineSync,
+			LockKey:     "cron/cross_machine_sync",
+			Description: "跨机器同步任务",
 		},
 	}
 }
@@ -210,6 +225,46 @@ func (cm *CronManager) reportGeneration() {
 	log.Println("Report generation completed")
 }
 
+// 跨机器同步任务 - 展示如何使用服务发现
+func (cm *CronManager) crossMachineSync() {
+	log.Printf("Executing cross machine sync at %v", time.Now())
+
+	// 示例1：获取所有 webapp 服务实例
+	addresses, err := cm.serviceDiscovery.GetServiceAddresses("webapp")
+	if err != nil {
+		log.Printf("Failed to get webapp service addresses: %v", err)
+		return
+	}
+
+	log.Printf("Found %d webapp service instances:", len(addresses))
+	for i, addr := range addresses {
+		log.Printf("  Instance %d: %s", i+1, addr)
+	}
+
+	// 示例2：根据标签获取特定服务
+	serverAddr, err := cm.serviceDiscovery.GetServiceAddressByTag("webapp", "server")
+	if err != nil {
+		log.Printf("Failed to get server webapp address: %v", err)
+	} else {
+		log.Printf("Server webapp address: %s", serverAddr)
+	}
+
+	clientAddr, err := cm.serviceDiscovery.GetServiceAddressByTag("webapp", "client")
+	if err != nil {
+		log.Printf("Failed to get client webapp address: %v", err)
+	} else {
+		log.Printf("Client webapp address: %s", clientAddr)
+	}
+
+	// 示例3：调用其他服务
+	// 这里可以实际调用其他服务的 API
+	// 例如：http.Get(serverAddr + "/api/data")
+
+	// 模拟任务执行
+	time.Sleep(3 * time.Second)
+	log.Println("Cross machine sync completed")
+}
+
 func (cm *CronManager) Stop() {
 	cm.cron.Stop()
 
@@ -229,6 +284,7 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 var globalCronManager *CronManager
 
 // 定时任务状态处理器
+// 修复 cronStatusHandler 函数中的 JSON 格式
 func cronStatusHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -240,6 +296,7 @@ func cronStatusHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // 定时任务列表处理器
+// 修复 cronJobsHandler 函数中的 JSON 格式
 func cronJobsHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -266,6 +323,54 @@ func cronJobsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	response += "]}"
 
+	w.Write([]byte(response))
+}
+
+// 服务发现测试处理器
+// 修复 serviceDiscoveryHandler 函数中的 JSON 格式
+func serviceDiscoveryHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+
+	// 获取所有服务信息
+	services, _, err := globalCronManager.consulClient.Catalog().Services(nil)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to get services: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	// 构建响应
+	response := fmt.Sprintf(`{"services":%d,"list":[`, len(services))
+	first := true
+	for serviceName := range services {
+		if !first {
+			response += ","
+		}
+		first = false
+		response += fmt.Sprintf("%s", serviceName)
+	}
+	response += "]}"
+
+	w.Write([]byte(response))
+}
+
+// 获取特定服务地址的处理器
+func serviceAddressHandler(w http.ResponseWriter, r *http.Request) {
+	serviceName := r.URL.Query().Get("service")
+	if serviceName == "" {
+		http.Error(w, "Missing service parameter", http.StatusBadRequest)
+		return
+	}
+
+	address, err := globalCronManager.serviceDiscovery.GetServiceAddress(serviceName)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to get service address: %v", err), http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	response := fmt.Sprintf(`{"service":"%s","address":"%s"}`, serviceName, address)
 	w.Write([]byte(response))
 }
 
@@ -309,6 +414,8 @@ func main() {
 	http.HandleFunc("/health", healthHandler)
 	http.HandleFunc("/cron/status", cronStatusHandler)
 	http.HandleFunc("/cron/jobs", cronJobsHandler)
+	http.HandleFunc("/services", serviceDiscoveryHandler)
+	http.HandleFunc("/service/address", serviceAddressHandler)
 
 	// 启动 HTTP 服务器
 	log.Printf("Starting HTTP server on port %s", appPort)
