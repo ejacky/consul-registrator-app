@@ -1,0 +1,127 @@
+version: '3.8'
+
+services:
+  # Consul Client - 运行在机器2
+  consul-client:
+    image: consul:1.16
+    container_name: consul-client
+    command: >
+      consul agent
+      -client
+      -bind=0.0.0.0
+      -client=0.0.0.0
+      -datacenter=dc1
+      -node=consul-client
+      -retry-join=consul-server
+      -enable-script-checks
+      -config-dir=/consul/config
+    ports:
+      - "8500:8500"
+      - "8600:8600/udp"
+    volumes:
+      - ./consul/client:/consul/config
+      - consul-client-data:/consul/data
+    networks:
+      - consul-network
+    environment:
+      - CONSUL_BIND_INTERFACE=eth0
+    extra_hosts:
+      - "consul-server:${CONSUL_SERVER_IP:-192.168.1.100}"
+
+  # Registrator for Client
+  registrator-client:
+    image: gliderlabs/registrator:latest
+    container_name: registrator-client
+    command: >
+      -internal
+      consul://consul-client:8500
+    volumes:
+      - /var/run/docker.sock:/tmp/docker.sock
+    networks:
+      - consul-network
+    depends_on:
+      - consul-client
+
+  # Golang 应用服务 - 机器2
+  app-client-1:
+    image: your-golang-app:latest  # 替换为你的 Golang 应用镜像
+    container_name: app-client-1
+    ports:
+      - "8081:8080"  # 映射到主机8081端口
+    environment:
+      - SERVICE_NAME=webapp
+      - SERVICE_TAGS=client,web,cron-slave  # 添加 cron-slave 标签
+      - SERVICE_PORT=8080
+      - SERVICE_ADDRESS=192.168.1.101  # 明确指定主机IP
+      - CONSUL_ADDR=consul-client:8500  # Consul 地址
+      - APP_PORT=8080
+    networks:
+      - consul-network
+    depends_on:
+      - registrator-client
+
+  app-client-2:
+    image: your-golang-app:latest  # 替换为你的 Golang 应用镜像
+    container_name: app-client-2
+    ports:
+      - "8082:8080"  # 映射到主机8082端口
+    environment:
+      - SERVICE_NAME=webapp
+      - SERVICE_TAGS=client,web,cron-slave  # 添加 cron-slave 标签
+      - SERVICE_PORT=8080
+      - SERVICE_ADDRESS=192.168.1.101  # 明确指定主机IP
+      - CONSUL_ADDR=consul-client:8500  # Consul 地址
+      - APP_PORT=8080
+    networks:
+      - consul-network
+    depends_on:
+      - registrator-client
+
+  # 可选：只在机器2运行的服务
+  app-client-only:
+    image: your-golang-app:latest  # 替换为你的 Golang 应用镜像
+    container_name: app-client-only
+    ports:
+      - "8083:8080"  # 映射到主机8083端口
+    environment:
+      - SERVICE_NAME=client-only-service
+      - SERVICE_TAGS=client,exclusive,cron-master  # 添加 cron-master 标签
+      - SERVICE_PORT=8080
+      - SERVICE_ADDRESS=192.168.1.101  # 明确指定主机IP
+      - CONSUL_ADDR=consul-client:8500  # Consul 地址
+      - APP_PORT=8080
+    networks:
+      - consul-network
+    depends_on:
+      - registrator-client
+
+
+  # 健康检查服务
+  consul-health-check:
+    image: alpine:latest
+    container_name: consul-health-check-client
+    command: >
+      sh -c "
+        apk add --no-cache curl &&
+        while true; do
+          echo 'Checking Consul Client health...';
+          curl -f http://consul-client:8500/v1/status/leader || echo 'Client not ready';
+          sleep 30;
+        done
+      "
+    networks:
+      - consul-network
+    depends_on:
+      - consul-client
+
+volumes:
+  consul-client-data:
+
+networks:
+  consul-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+    driver_opts:
+      com.docker.network.bridge.name: consul-br

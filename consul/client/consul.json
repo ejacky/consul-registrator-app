@@ -1,0 +1,25 @@
+{
+  "datacenter": "dc1",
+  "data_dir": "/consul/data",
+  "log_level": "INFO",
+  "node_name": "consul-client",
+  "server": false,
+  "ui_config": {
+    "enabled": false
+  },
+  "client_addr": "0.0.0.0",
+  "bind_addr": "0.0.0.0",
+  "advertise_addr": "consul-client",
+  "enable_script_checks": true,
+  "connect": {
+    "enabled": true
+  },
+  "acl": {
+    "enabled": false,
+    "default_policy": "allow"
+  },
+  "ports": {
+    "grpc": 8502
+  },
+  "retry_join": ["consul-server"]
+}

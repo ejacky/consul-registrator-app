@@ -1,0 +1,141 @@
+version: '3.8'
+
+services:
+  # Consul Server - 运行在机器1
+  consul-server:
+    image: consul:1.16
+    container_name: consul-server
+    command: >
+      consul agent
+      -server
+      -bootstrap-expect=1
+      -ui
+      -bind=0.0.0.0
+      -client=0.0.0.0
+      -datacenter=dc1
+      -node=consul-server
+      -enable-script-checks
+      -config-dir=/consul/config
+    ports:
+      - "8500:8500"
+      - "8600:8600/udp"
+    volumes:
+      - ./consul/server:/consul/config
+      - consul-server-data:/consul/data
+    networks:
+      - consul-network
+    environment:
+      - CONSUL_BIND_INTERFACE=eth0
+
+  # Registrator for Server
+  registrator-server:
+    image: gliderlabs/registrator:latest
+    container_name: registrator-server
+    command: >
+      -internal
+      consul://consul-server:8500
+    volumes:
+      - /var/run/docker.sock:/tmp/docker.sock
+    networks:
+      - consul-network
+    depends_on:
+      - consul-server
+
+  # Consul Template
+  consul-template:
+    image: hashicorp/consul-template:0.32.0
+    container_name: consul-template
+    command: >
+      -consul-addr=consul-server:8500
+      -template="/templates/nginx.conf.ctmpl:/etc/nginx/conf.d/default.conf:nginx -s reload"
+      -log-level=info
+    volumes:
+      - ./templates:/templates
+      - nginx-config:/etc/nginx/conf.d
+    networks:
+      - consul-network
+    depends_on:
+      - consul-server
+      - nginx
+
+  # Nginx 负载均衡器
+  nginx:
+    image: nginx:alpine
+    container_name: nginx-lb
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - nginx-config:/etc/nginx/conf.d
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+    networks:
+      - consul-network
+    depends_on:
+      - consul-template
+
+  # Golang 应用服务 - 机器1
+  app-server-1:
+    image: your-golang-app:latest  # 替换为你的 Golang 应用镜像
+    container_name: app-server-1
+    ports:
+      - "8081:8080"  # 映射到主机8081端口
+    environment:
+      - SERVICE_NAME=webapp
+      - SERVICE_TAGS=server,web,cron-master  # 添加 cron-master 标签
+      - SERVICE_PORT=8080
+      - SERVICE_ADDRESS=192.168.1.100  # 明确指定主机IP
+      - CONSUL_ADDR=consul-server:8500  # Consul 地址
+      - APP_PORT=8080
+    networks:
+      - consul-network
+    depends_on:
+      - registrator-server
+
+  app-server-2:
+    image: your-golang-app:latest  # 替换为你的 Golang 应用镜像
+    container_name: app-server-2
+    ports:
+      - "8082:8080"  # 映射到主机8082端口
+    environment:
+      - SERVICE_NAME=webapp
+      - SERVICE_TAGS=server,web,cron-slave  # 添加 cron-slave 标签
+      - SERVICE_PORT=8080
+      - SERVICE_ADDRESS=192.168.1.100  # 明确指定主机IP
+      - CONSUL_ADDR=consul-server:8500  # Consul 地址
+      - APP_PORT=8080
+    networks:
+      - consul-network
+    depends_on:
+      - registrator-server
+
+
+  # 健康检查服务
+  consul-health-check:
+    image: alpine:latest
+    container_name: consul-health-check
+    command: >
+      sh -c "
+        apk add --no-cache curl &&
+        while true; do
+          echo 'Checking Consul Server health...';
+          curl -f http://consul-server:8500/v1/status/leader || echo 'Server not ready';
+          sleep 30;
+        done
+      "
+    networks:
+      - consul-network
+    depends_on:
+      - consul-server
+
+volumes:
+  consul-server-data:
+  nginx-config:
+
+networks:
+  consul-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+    driver_opts:
+      com.docker.network.bridge.name: consul-br
