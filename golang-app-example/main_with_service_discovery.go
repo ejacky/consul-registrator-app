@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/hashicorp/consul/api"
@@ -124,7 +125,12 @@ func (cm *CronManager) Start() error {
 	for _, job := range cm.jobs {
 		jobCopy := job // 创建副本避免闭包问题
 		cm.cron.AddFunc(job.Schedule, func() {
-			cm.executeWithLock(jobCopy)
+			//cm.executeWithLock(jobCopy)
+			ok, _ := cm.shouldRunNow(fmt.Sprintf("cron/%s/last_run", jobCopy.Name), 30*time.Second)
+			if !ok {
+				return // 本次全局已跑过，跳过
+			}
+			jobCopy.Handler()
 		})
 		log.Printf("Added cron job: %s (%s) - %s", job.Name, job.Schedule, job.Description)
 	}
@@ -163,6 +169,48 @@ func (cm *CronManager) executeWithLock(job CronJob) {
 	} else {
 		log.Printf("Lock not acquired for job %s, skipping...", job.Name)
 	}
+}
+
+// 例如: lastRunKey = fmt.Sprintf("%s/%s/last_run", cm.serviceName, job.Name)
+func (cm *CronManager) shouldRunNow(lastRunKey string, minInterval time.Duration) (bool, *api.KVPair) {
+	kv := cm.consulClient.KV()
+	pair, _, err := kv.Get(lastRunKey, nil)
+	if err != nil {
+		log.Printf("get last_run error: %v", err)
+		return false, nil
+	}
+	nowUnix := time.Now().Unix()
+
+	// 不存在则尝试创建
+	if pair == nil {
+		pair = &api.KVPair{Key: lastRunKey, Value: []byte(fmt.Sprintf("%d", nowUnix))}
+		pair.ModifyIndex = 0 // 新建 CAS
+		ok, _, err := kv.CAS(pair, nil)
+		if err != nil {
+			log.Printf("CAS create last_run error: %v", err)
+			return false, nil
+		}
+		return ok, pair
+	}
+
+	// 已存在则检查间隔
+	last, _ := strconv.ParseInt(string(pair.Value), 10, 64)
+	if time.Since(time.Unix(last, 0)) < minInterval {
+		return false, pair
+	}
+
+	// 尝试用 CAS 更新为当前时间（只有一个实例能成功）
+	newPair := &api.KVPair{
+		Key:         pair.Key,
+		Value:       []byte(fmt.Sprintf("%d", nowUnix)),
+		ModifyIndex: pair.ModifyIndex,
+	}
+	ok, _, err := kv.CAS(newPair, nil)
+	if err != nil {
+		log.Printf("CAS update last_run error: %v", err)
+		return false, nil
+	}
+	return ok, newPair
 }
 
 // 数据库清理任务
@@ -227,6 +275,7 @@ func (cm *CronManager) reportGeneration() {
 
 // 跨机器同步任务 - 展示如何使用服务发现
 func (cm *CronManager) crossMachineSync() {
+
 	log.Printf("Executing cross machine sync at %v", time.Now())
 
 	// 示例1：获取所有 webapp 服务实例
